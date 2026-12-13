@@ -1,0 +1,71 @@
+#![no_main]
+#![no_std]
+
+use embedded_hal::digital::OutputPin;
+use nrf52840_hal as hal;
+
+#[panic_handler] // panicking behavior
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    reset_into_dfu();
+}
+
+/// Resets the device into Device Firmware Update mode (DFU).
+fn reset_into_dfu() -> ! {
+    let power = unsafe { &*hal::pac::POWER::PTR };
+
+    // Via https://github.com/adafruit/Adafruit_nRF52_Bootloader#how-to-use
+    // This should allow us to reset into DFU/serial bootloader mode after reset.
+    power.gpregret.write(|w| unsafe { w.bits(0x4e) });
+    hal::pac::SCB::sys_reset();
+}
+
+#[derive(Clone, Copy)]
+enum LightState {
+    Red = 0,
+    Green = 1,
+    Blue = 2,
+}
+
+#[cortex_m_rt::entry]
+fn main() -> ! {
+    let peripherals = hal::pac::Peripherals::take().unwrap();
+    let port0 = hal::gpio::p0::Parts::new(peripherals.P0);
+    let mut led_red = port0.p0_26.into_push_pull_output(hal::gpio::Level::Low);
+    let mut led_green = port0.p0_30.into_push_pull_output(hal::gpio::Level::Low);
+    let mut led_blue = port0.p0_06.into_push_pull_output(hal::gpio::Level::Low);
+
+    // TIMER0 is reserved by Softdevice, see https://github.com/embassy-rs/nrf-softdevice/issues/16#issuecomment-691745438
+    let mut timer = hal::Timer::new(peripherals.TIMER1).into_periodic();
+    timer.start(hal::Timer::<hal::pac::TIMER1>::TICKS_PER_SECOND / 5);
+
+    let mut light = LightState::Red;
+
+    loop {
+        light = match light {
+            LightState::Red => LightState::Green,
+            LightState::Green => LightState::Blue,
+            LightState::Blue => LightState::Red,
+        };
+        match light {
+            LightState::Red => {
+                led_red.set_low().unwrap();
+                led_green.set_high().unwrap();
+                led_blue.set_high().unwrap();
+            }
+            LightState::Green => {
+                led_red.set_high().unwrap();
+                led_green.set_low().unwrap();
+                led_blue.set_high().unwrap();
+            }
+            LightState::Blue => {
+                led_red.set_high().unwrap();
+                led_green.set_high().unwrap();
+                led_blue.set_low().unwrap();
+            }
+        }
+
+        while !timer.reset_if_finished() {
+            continue;
+        }
+    }
+}
