@@ -1,7 +1,6 @@
-#!/bin/bash
 set -e
 
-COM_PORT=/dev/ttyACM0
+COM_PORT=/dev/ttyACM1
 
 
 cargo build --release

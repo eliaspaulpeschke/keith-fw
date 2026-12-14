@@ -32,6 +32,7 @@
 
           packages = with pkgs; [
             rust-analyzer
+            tio 
             adafruit-nrfutil
             pkgs.pkgsCross.arm-embedded.buildPackages.binutils
             gdb

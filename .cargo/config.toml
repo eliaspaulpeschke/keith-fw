@@ -1,5 +1,6 @@
 [build]
 target = "thumbv7em-none-eabihf"
+all_targets = false
 
 [target.'cfg(all(target_arch = "arm", target_os = "none"))']
 rustflags = [
