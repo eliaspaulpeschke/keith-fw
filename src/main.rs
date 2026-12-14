@@ -1,7 +1,12 @@
 #![no_main]
 #![no_std]
 
-use embedded_hal::digital::{OutputPin, PinState};
+use core::any::Any;
+
+use embedded_hal::{
+    digital::{OutputPin, PinState},
+    i2c::{Error, ErrorKind, I2c},
+};
 use nrf52840_hal as hal;
 use usb_device::class_prelude::UsbBusAllocator;
 
@@ -15,6 +20,11 @@ const GPREGRET_ENTER_UF2_DFU: u8 = 0x57;
 const GPREGRET_ENTER_OTA_DFU: u8 = 0xA8;
 /// App-local marker: request one extra reset after DFU flashing.
 const GPREGRET_ONE_SHOT_RESET_MARKER: u8 = 0xA5;
+
+const I2C_MAX_WRITE: usize = 3;
+const I2C_MAX_READ: usize = 2;
+
+const I2C_ADDR: u8 = 0x2A;
 
 #[panic_handler] // panicking behavior
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -38,6 +48,21 @@ enum LightState {
     Red = 0,
     Green = 1,
     Blue = 2,
+}
+
+#[derive(Clone, Copy)]
+struct I2cBuffers {
+    pub read_buf: [u8; I2C_MAX_READ],
+    pub write_buf: [u8; I2C_MAX_WRITE],
+}
+
+impl I2cBuffers {
+    pub fn new() -> Self {
+        return I2cBuffers {
+            read_buf: [0u8; I2C_MAX_READ],
+            write_buf: [0u8; I2C_MAX_WRITE],
+        };
+    }
 }
 
 // makes control transfers 8x faster says https://github.com/nrf-rs/nrf-hal/blob/master/examples/usb/src/bin/serial.rs
@@ -67,6 +92,19 @@ fn main() -> ! {
     let mut led_green = port0.p0_30.into_push_pull_output(hal::gpio::Level::Low);
     let mut led_blue = port0.p0_06.into_push_pull_output(hal::gpio::Level::Low);
 
+    let mut i2c = hal::twim::Twim::new(
+        peripherals.TWIM0,
+        hal::twim::Pins {
+            sda: port0.p0_04.into_floating_input().into(),
+            scl: port0.p0_05.into_floating_input().into(),
+        },
+        hal::twim::Frequency::K100,
+    );
+
+    i2c.enable();
+
+    let mut i2c_bufs = I2cBuffers::new();
+    let mut i2c_bufs2 = I2cBuffers::new();
     let clocks = hal::clocks::Clocks::new(peripherals.CLOCK);
     let clocks = clocks.enable_ext_hfosc();
     let usb_peripheral = hal::usbd::UsbPeripheral::new(peripherals.USBD, &clocks);
@@ -118,9 +156,9 @@ fn main() -> ! {
                 }
             }
 
-       //     let _ = serial_port.write("Switched light to ".as_bytes());
-         //   let _ = serial_port.write(&[b'0' + (light as u8)]);
-           // let _ = serial_port.write("\r\n".as_bytes());
+            //     let _ = serial_port.write("Switched light to ".as_bytes());
+            //   let _ = serial_port.write(&[b'0' + (light as u8)]);
+            // let _ = serial_port.write("\r\n".as_bytes());
         }
 
         if usb_device.poll(&mut [&mut serial_port]) {
@@ -148,6 +186,78 @@ fn main() -> ! {
                     // If there's an `r`, reset into DFU mode.
                     if buf[..count].contains(&b'r') {
                         reset_into_dfu();
+                    }
+
+                    if buf[..count].contains(&b'f') {
+                        i2c_bufs.write_buf = [0x14, 0x10, 0x02]; 
+                        let i2c_res = i2c.write(I2C_ADDR, &i2c_bufs.write_buf);
+                        match i2c_res {
+                            Ok(()) => {
+                                let _ = serial_port.write("ok".as_bytes());
+                            }
+                            Err(err) => {
+                                let _ = serial_port.write("err".as_bytes());
+                                match err.kind() {
+                                    ErrorKind::Bus => {
+                                        let _ = serial_port.write(" bus".as_bytes());
+                                    }
+                                    ErrorKind::Other => {
+                                        let _ = serial_port.write(" other".as_bytes());
+                                    }
+                                    ErrorKind::Overrun => {
+                                        let _ = serial_port.write(" overrun".as_bytes());
+                                    }
+                                    ErrorKind::ArbitrationLoss => {
+                                        let _ = serial_port.write(" arbitration".as_bytes());
+                                    }
+                                    ErrorKind::NoAcknowledge(_data) => {
+                                        let _ = serial_port.write(" nak".as_bytes());
+                                    }
+                                    _ => {
+                                        let _ = serial_port.write(" unknown".as_bytes());
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if buf[..count].contains(&b'w') {
+                        let i2c_res =
+                            i2c.write_read(I2C_ADDR, &[0x18 as u8], &mut i2c_bufs.read_buf);
+//                        let _ = i2c.write_read(I2C_ADDR, &[0x01 as u8], &mut i2c_bufs2.read_buf);
+
+                        let _ = serial_port.write("i2c result:".as_bytes());
+                        match i2c_res {
+                            Ok(()) => {
+                                let _ = serial_port.write("ok".as_bytes());
+                            }
+                            Err(err) => {
+                                let _ = serial_port.write("err".as_bytes());
+                                match err.kind() {
+                                    ErrorKind::Bus => {
+                                        let _ = serial_port.write(" bus".as_bytes());
+                                    }
+                                    ErrorKind::Other => {
+                                        let _ = serial_port.write(" other".as_bytes());
+                                    }
+                                    ErrorKind::Overrun => {
+                                        let _ = serial_port.write(" overrun".as_bytes());
+                                    }
+                                    ErrorKind::ArbitrationLoss => {
+                                        let _ = serial_port.write(" arbitration".as_bytes());
+                                    }
+                                    ErrorKind::NoAcknowledge(_data) => {
+                                        let _ = serial_port.write(" nak".as_bytes());
+                                    }
+                                    _ => {
+                                        let _ = serial_port.write(" unknown".as_bytes());
+                                    }
+                                }
+                            }
+                        }
+                        let _ = serial_port.write(" - data:".as_bytes());
+                        let _ = serial_port.write(&i2c_bufs.read_buf);
+ //                       let _ = serial_port.write(&i2c_bufs2.read_buf);
                     }
                 }
                 _ => {}
