@@ -1,11 +1,15 @@
 #![no_main]
 #![no_std]
 
-use core::any::Any;
+mod ldc1614;
+
+//use core::any::Any;
+//
+use core::fmt::Write;
 
 use embedded_hal::{
     digital::{OutputPin, PinState},
-    i2c::{Error, ErrorKind, I2c},
+    i2c::I2c,
 };
 use nrf52840_hal as hal;
 use usb_device::class_prelude::UsbBusAllocator;
@@ -63,6 +67,48 @@ impl I2cBuffers {
             write_buf: [0u8; I2C_MAX_WRITE],
         };
     }
+}
+
+fn write_i2c<T: nrf52840_hal::twim::Instance>(
+    i2c: &mut hal::twim::Twim<T>,
+    bufs: &mut I2cBuffers,
+    bytes: &[u8; 3],
+) -> Result<(), nrf52840_hal::twim::Error> {
+    bufs.write_buf = *bytes;
+    i2c.write(I2C_ADDR, &bufs.write_buf)?;
+    return Ok(());
+}
+
+fn configure_i2c<T: nrf52840_hal::twim::Instance>(
+    i2c: &mut hal::twim::Twim<T>,
+    bufs: &mut I2cBuffers,
+) -> Result<(), nrf52840_hal::twim::Error> {
+    write_i2c(i2c, bufs, &[0x1A, 0b10_11_01_00, 0b10_00_00_01])?; 
+    write_i2c(i2c, bufs, &[0x0A, 0x04, 0xD6])?; //RCOUNT0
+    write_i2c(i2c, bufs, &[0x12, 0x00, 0x0A])?;
+    write_i2c(i2c, bufs, &[0x16, 0x30, 0x02])?;
+    write_i2c(i2c, bufs, &[0x19, 0x00, 0x00])?;
+    write_i2c(i2c, bufs, &[0x1B, 0b00_00_00_10, 0b00_00_11_11])?;
+    write_i2c(i2c, bufs, &[0x20, 0b11_11_10_00, 0x00_00_00_00])?;
+    write_i2c(i2c, bufs, &[0x1A, 0b10_01_01_00, 0b10_00_00_01])?; 
+    return Ok(());
+}
+
+fn write_hex(serial: &mut usbd_serial::SerialPort<'_, hal::usbd::Usbd<hal::usbd::UsbPeripheral<'_>>>, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for b in bytes {
+        let _ = serial.write(&[HEX[(b >> 4) as usize], HEX[(b & 0xF) as usize], b' ']);
+    }
+}
+
+fn write_dec(
+    serial: &mut usbd_serial::SerialPort<'_, hal::usbd::Usbd<hal::usbd::UsbPeripheral<'_>>>,
+    bytes: &[u8; 2],
+) {
+    let value = u16::from_be_bytes(*bytes);
+    let mut s: heapless::String<8> = heapless::String::new();
+    let _ = write!(s, "{} ", value);
+    let _ = serial.write(s.as_bytes());
 }
 
 // makes control transfers 8x faster says https://github.com/nrf-rs/nrf-hal/blob/master/examples/usb/src/bin/serial.rs
@@ -188,43 +234,45 @@ fn main() -> ! {
                         reset_into_dfu();
                     }
 
-                    if buf[..count].contains(&b'f') {
-                        i2c_bufs.write_buf = [0x14, 0x10, 0x02]; 
-                        let i2c_res = i2c.write(I2C_ADDR, &i2c_bufs.write_buf);
+                    if buf[..count].contains(&b'c') {
+                        let i2c_res = configure_i2c(&mut i2c, &mut i2c_bufs);
+                        let _ = serial_port.write("configure result:".as_bytes());
                         match i2c_res {
                             Ok(()) => {
                                 let _ = serial_port.write("ok".as_bytes());
                             }
                             Err(err) => {
-                                let _ = serial_port.write("err".as_bytes());
-                                match err.kind() {
-                                    ErrorKind::Bus => {
-                                        let _ = serial_port.write(" bus".as_bytes());
-                                    }
-                                    ErrorKind::Other => {
-                                        let _ = serial_port.write(" other".as_bytes());
-                                    }
-                                    ErrorKind::Overrun => {
-                                        let _ = serial_port.write(" overrun".as_bytes());
-                                    }
-                                    ErrorKind::ArbitrationLoss => {
-                                        let _ = serial_port.write(" arbitration".as_bytes());
-                                    }
-                                    ErrorKind::NoAcknowledge(_data) => {
-                                        let _ = serial_port.write(" nak".as_bytes());
-                                    }
-                                    _ => {
-                                        let _ = serial_port.write(" unknown".as_bytes());
-                                    }
-                                }
+                                let _ = serial_port.write("err - ".as_bytes());
+                                let mut s: heapless::String<64> = heapless::String::new();
+                                let _ = write!(s, "{:?}", err);
+                                let _ = serial_port.write(s.as_bytes());
                             }
                         }
                     }
 
+                    if buf[..count].contains(&b'f') {
+                        let i2c_res = i2c.write_read(I2C_ADDR, &[0x20 as u8], &mut i2c_bufs.read_buf);
+                        let _ = serial_port.write("i2c result:".as_bytes());
+                        match i2c_res {
+                            Ok(()) => {
+                                let _ = serial_port.write("ok".as_bytes());
+                            }
+                            Err(err) => {
+                                let _ = serial_port.write("err - ".as_bytes());
+                                let mut s: heapless::String<64> = heapless::String::new();
+                                let _ = write!(s, "{:?}", err);
+                                let _ = serial_port.write(s.as_bytes());
+                            }
+                        }
+                        let _ = serial_port.write(" - data:".as_bytes());
+                        write_hex(&mut serial_port, &i2c_bufs.read_buf);
+
+                    }
+
+
                     if buf[..count].contains(&b'w') {
-                        let i2c_res =
-                            i2c.write_read(I2C_ADDR, &[0x18 as u8], &mut i2c_bufs.read_buf);
-//                        let _ = i2c.write_read(I2C_ADDR, &[0x01 as u8], &mut i2c_bufs2.read_buf);
+                        let i2c_res = i2c.write_read(I2C_ADDR, &[0x04 as u8], &mut i2c_bufs.read_buf);
+                        let _ = i2c.write_read(I2C_ADDR, &[0x05 as u8], &mut i2c_bufs2.read_buf);
 
                         let _ = serial_port.write("i2c result:".as_bytes());
                         match i2c_res {
@@ -232,32 +280,15 @@ fn main() -> ! {
                                 let _ = serial_port.write("ok".as_bytes());
                             }
                             Err(err) => {
-                                let _ = serial_port.write("err".as_bytes());
-                                match err.kind() {
-                                    ErrorKind::Bus => {
-                                        let _ = serial_port.write(" bus".as_bytes());
-                                    }
-                                    ErrorKind::Other => {
-                                        let _ = serial_port.write(" other".as_bytes());
-                                    }
-                                    ErrorKind::Overrun => {
-                                        let _ = serial_port.write(" overrun".as_bytes());
-                                    }
-                                    ErrorKind::ArbitrationLoss => {
-                                        let _ = serial_port.write(" arbitration".as_bytes());
-                                    }
-                                    ErrorKind::NoAcknowledge(_data) => {
-                                        let _ = serial_port.write(" nak".as_bytes());
-                                    }
-                                    _ => {
-                                        let _ = serial_port.write(" unknown".as_bytes());
-                                    }
-                                }
+                                let _ = serial_port.write("err - ".as_bytes());
+                                let mut s: heapless::String<64> = heapless::String::new();
+                                let _ = write!(s, "{:?}", err);
+                                let _ = serial_port.write(s.as_bytes());
                             }
                         }
                         let _ = serial_port.write(" - data:".as_bytes());
-                        let _ = serial_port.write(&i2c_bufs.read_buf);
- //                       let _ = serial_port.write(&i2c_bufs2.read_buf);
+                        write_dec(&mut serial_port, &i2c_bufs.read_buf);
+                        write_dec(&mut serial_port, &i2c_bufs2.read_buf);
                     }
                 }
                 _ => {}

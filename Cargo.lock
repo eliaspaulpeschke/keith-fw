@@ -197,6 +197,7 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "embedded-hal 1.0.0",
+ "heapless",
  "nrf52840-hal",
  "usb-device",
  "usbd-serial",
